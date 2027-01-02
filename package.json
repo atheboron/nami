@@ -10,6 +10,7 @@
     "signing:setup": "node tools/local-app.ts setup",
     "prepare:ocr-models": "node tools/prepare-ocr-models.ts",
     "build:app": "node tools/local-app.ts build",
+    "build:portable": "node tools/package-windows-portable.ts --build",
     "install:app": "node tools/local-app.ts install",
     "test:signing": "node tools/dev.ts signing",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.node.json --noEmit",

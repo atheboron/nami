@@ -57,6 +57,7 @@ export default defineConfig({
             'tests/tools/dev.test.ts',
             'tests/tools/git-hooks.test.ts',
             'tests/tools/local-app.test.ts',
+            'tests/tools/package-windows-portable.test.ts',
             'tests/tools/benchmark-disk.test.ts',
             'tests/tools/resource-benchmark.test.ts',
             'tests/tools/native-ui-unit.test.ts',

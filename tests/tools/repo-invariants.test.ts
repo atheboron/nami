@@ -724,8 +724,30 @@ describe('repository invariants', () => {
     expect(releaseYml).toMatch(/trusted comment:/);
     expect(releaseYml).toContain('gh release delete-asset "$RELEASE_TAG"');
     expect(releaseYml).toMatch(/gh release edit "\$RELEASE_TAG"[\s\S]*?--target/);
+    expect(releaseYml).toContain('tools/package-windows-portable.ts');
+    expect(releaseYml).toContain('_x64-portable.zip');
+    expect(releaseYml).toContain('System.IO.Compression.ZipFile');
+    expect(releaseYml).toContain('subject-path: release-artifacts/*.zip');
     expect(releaseYml).not.toMatch(/actions\/(?:upload|download)-artifact@v[1-5]\b/);
     expect(releaseYml).toContain('actions/upload-artifact@v7');
     expect(releaseYml).toContain('actions/download-artifact@v8');
+
+    // All Rust data/cache/config/log lookups must route through clipboard_runtime::app_data_dir / app_cache_dir
+    // so Windows portable mode cannot leak files into %APPDATA% or %LOCALAPPDATA%.
+    const rustSrcRoot = path.join(ROOT, 'src-tauri/src');
+    const directTauriDirViolations: string[] = [];
+    for (const full of walkFiles(rustSrcRoot)) {
+      if (!full.endsWith('.rs')) continue;
+      const rel = path.relative(rustSrcRoot, full).replaceAll('\\', '/');
+      if (rel === 'clipboard_runtime.rs') continue;
+      const prod = stripRustTestSections(fs.readFileSync(full, 'utf8'))
+        .split(/\r?\n/)
+        .map((line) => line.replace(/\/\/.*$/, ''))
+        .join('\n');
+      if (/\.\s*app_(?:data|local_data|cache|config|log)_dir\s*\(/.test(prod)) {
+        directTauriDirViolations.push(rel);
+      }
+    }
+    expect(directTauriDirViolations).toEqual([]);
   });
 });

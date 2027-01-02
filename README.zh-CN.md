@@ -57,13 +57,13 @@ xattr -dr com.apple.quarantine /Applications/Nami.app
 
 ### Windows (10+, x64)
 
-1. 下载并运行 `Nami_*_x64-setup.exe` 安装程序。
-2. 安装完成后从开始菜单或系统托盘打开即可使用。
+- **安装版**：下载并运行 `Nami_*_x64-setup.exe` 安装程序，完成后从开始菜单或系统托盘打开即可使用。
+- **便携版**：下载并解压 `Nami_*_x64-portable.zip`，直接运行目录中的 `Nami.exe`。所有历史记录、设置、缓存与 WebView2 数据均保存在同级 `data/` 目录中（由同级 `portable` 标记文件启用）。
 
 <details>
 <summary>Windows 首次运行提示</summary>
 
-如果运行安装程序时弹出 Microsoft Defender SmartScreen 提示，点击 **更多信息 → 仍要运行** 即可。
+如果运行安装程序或便携版时弹出 Microsoft Defender SmartScreen 提示，点击 **更多信息 → 仍要运行** 即可。
 
 </details>
 
@@ -85,6 +85,10 @@ npm run tauri -- dev
 
 # 构建当前平台的发布包
 npm run tauri -- build
+
+#（仅 Windows）本地构建便携版 ZIP 压缩包（先执行 `prepare:ocr-models` 可一并打入离线 OCR 模型；
+# Release CI 会自动通过 `--extra-dll` 附带动态链接的 VC++ 运行库）
+npm run build:portable
 ```
 
 在 macOS 上，若希望使用稳定的本地签名证书构建并安装到 `/Applications/Nami.app`（避免本地重编后系统权限失效）：

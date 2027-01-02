@@ -57,13 +57,13 @@ After updating to a new version, if Accessibility or Screen Recording stops work
 
 ### Windows (10+, x64)
 
-1. Download and run `Nami_*_x64-setup.exe`.
-2. Open **Nami** from the Start menu or system tray.
+- **Installer**: Download and run `Nami_*_x64-setup.exe`, then open **Nami** from the Start menu or system tray.
+- **Portable**: Download and extract `Nami_*_x64-portable.zip`, then run `Nami.exe`. All history, settings, caches, and WebView2 data are stored in the adjacent `data/` folder (controlled by the bundled `portable` marker file).
 
 <details>
 <summary>First-launch tip on Windows</summary>
 
-If Microsoft Defender SmartScreen displays a warning when running the installer, click **More info → Run anyway**.
+If Microsoft Defender SmartScreen displays a warning when running the installer or portable executable, click **More info → Run anyway**.
 
 </details>
 
@@ -85,6 +85,10 @@ npm run tauri -- dev
 
 # Build a release package for the current platform
 npm run tauri -- build
+
+# (Windows only) Build a local portable ZIP archive (run `prepare:ocr-models` first to bundle offline OCR;
+# Release CI automatically bundles any dynamically linked VC++ runtime DLLs via `--extra-dll`)
+npm run build:portable
 ```
 
 On macOS, to build and install to `/Applications/Nami.app` with a stable local signing identity (so system permissions persist across local rebuilds):

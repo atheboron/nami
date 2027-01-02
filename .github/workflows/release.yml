@@ -158,7 +158,7 @@ jobs:
           path: release-artifacts/*
 
   build-windows:
-    name: Windows (x64 NSIS)
+    name: Windows (x64 NSIS & Portable)
     needs: [validate]
     timeout-minutes: 45
     runs-on: windows-latest
@@ -315,6 +315,7 @@ jobs:
           }
 
       - name: Audit Windows PE DLL dependencies
+        id: pe-audit
         shell: pwsh
         env:
           DIRECTML_BUNDLED: ${{ steps.windows-build.outputs.directml_bundled }}
@@ -334,6 +335,7 @@ jobs:
           Write-Host "Bundled sidecar DLLs: $(if ($bundledSidecars.Count -gt 0) { $bundledSidecars -join ', ' } else { '(none)' })"
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $dumpbin = $null
+          $vsPath = $null
           if (Test-Path $vswhere) {
             $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
             if ($vsPath) {
@@ -373,13 +375,7 @@ jobs:
             Write-Error "Unexpected unbundled sidecar DLLs found in target/release: $(($forbiddenSidecars | Select-Object -ExpandProperty Name) -join ', ')"
             exit 1
           }
-          $vcRuntimeImports = @($imports | Where-Object { $_ -match '^(MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$' })
-          $winConf = Get-Content "src-tauri\tauri.windows.conf.json" -Raw | ConvertFrom-Json
-          $bundlesVc = [bool]($winConf.bundle.windows.bundleVCRuntime)
-          if ($vcRuntimeImports.Count -gt 0 -and -not $bundlesVc) {
-            Write-Error "Dynamic VC++ runtime imports detected ($($vcRuntimeImports -join ', ')) while bundle.windows.bundleVCRuntime is false. Enable bundleVCRuntime in src-tauri/tauri.windows.conf.json."
-            exit 1
-          }
+          $allImports = @($imports)
           if ($bundledSidecars -contains "DirectML.dll") {
             Write-Host "Auditing bundled DirectML.dll dependents:"
             $dmlOutput = & $dumpbin /dependents "src-tauri\target\release\DirectML.dll"
@@ -388,6 +384,134 @@ jobs:
               exit 1
             }
             $dmlOutput | ForEach-Object { Write-Host $_ }
+            $dmlImports = @($dmlOutput | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9._-]+\.dll$' })
+            $allImports += $dmlImports
+          }
+          $vcRuntimeImports = @($allImports | Where-Object { $_ -match '^(MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$' } | Sort-Object -Unique)
+          $winConf = Get-Content "src-tauri\tauri.windows.conf.json" -Raw | ConvertFrom-Json
+          $bundlesVc = [bool]($winConf.bundle.windows.bundleVCRuntime)
+          if ($vcRuntimeImports.Count -gt 0 -and -not $bundlesVc) {
+            Write-Error "Dynamic VC++ runtime imports detected ($($vcRuntimeImports -join ', ')) while bundle.windows.bundleVCRuntime is false. Enable bundleVCRuntime in src-tauri/tauri.windows.conf.json."
+            exit 1
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "vc_runtime_dlls=$($vcRuntimeImports -join ',')"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "dumpbin_path=$dumpbin"
+
+      - name: Package Windows portable ZIP
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+          DIRECTML_BUNDLED: ${{ steps.windows-build.outputs.directml_bundled }}
+          VC_RUNTIME_DLLS: ${{ steps.pe-audit.outputs.vc_runtime_dlls }}
+          DUMPBIN_PATH: ${{ steps.pe-audit.outputs.dumpbin_path }}
+        run: |
+          New-Item -ItemType Directory -Force -Path release-artifacts | Out-Null
+          $portableZip = "release-artifacts\Nami_$($env:VERSION)_x64-portable.zip"
+          $pkgArgs = @("tools/package-windows-portable.ts", "--require-ocr", "--out", $portableZip)
+          $resolvedVcDllNames = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:VC_RUNTIME_DLLS)) {
+            $vcRegex = '^(MSVCP140|VCRUNTIME140|VCOMP140|CONCRT140).*\.dll$'
+            $vcNeeded = @($env:VC_RUNTIME_DLLS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+            $vsPath = if (Test-Path $vswhere) {
+              & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+            } else {
+              $null
+            }
+            $crtDirs = @()
+            if ($vsPath) {
+              $crtDirs = @(Get-ChildItem -Path (Join-Path $vsPath "VC\Redist\MSVC") -Directory -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+                Sort-Object { [version]$_.Name } -Descending |
+                ForEach-Object {
+                  $x64Dir = Join-Path $_.FullName "x64"
+                  @(
+                    Get-ChildItem -Path $x64Dir -Directory -Filter "Microsoft.VC14*.CRT" -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+                    Get-ChildItem -Path $x64Dir -Directory -Filter "Microsoft.VC14*.OpenMP" -ErrorAction SilentlyContinue | Sort-Object Name -Descending
+                  )
+                } |
+                Select-Object -ExpandProperty FullName)
+            }
+            # Resolve transitive VC++ CRT/OpenMP dependencies via BFS closure so app-local
+            # portable archives never miss indirect imports such as MSVCP140 -> VCRUNTIME140_1.
+            $queue = [System.Collections.Generic.Queue[string]]::new()
+            $seenVc = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+            foreach ($dllName in $vcNeeded) { $queue.Enqueue($dllName) }
+            while ($queue.Count -gt 0) {
+              $dllName = $queue.Dequeue()
+              if (-not $seenVc.Add($dllName)) { continue }
+              $match = $null
+              foreach ($dir in $crtDirs) {
+                $candidate = Join-Path $dir $dllName
+                if (Test-Path $candidate) {
+                  $match = $candidate
+                  break
+                }
+              }
+              if (-not $match) {
+                Write-Error "Portable build requires app-local VC++ runtime DLL '$dllName', but it was not found under VC\Redist\MSVC."
+                exit 1
+              }
+              $pkgArgs += @("--extra-dll", $match)
+              $resolvedVcDllNames += (Split-Path $match -Leaf)
+              if (-not [string]::IsNullOrWhiteSpace($env:DUMPBIN_PATH) -and (Test-Path $env:DUMPBIN_PATH)) {
+                $depOutput = & $env:DUMPBIN_PATH /dependents $match
+                if ($LASTEXITCODE -ne 0) {
+                  Write-Error "dumpbin.exe failed while auditing transitive VC++ runtime dependencies of $match."
+                  exit 1
+                }
+                $depImports = @($depOutput | ForEach-Object { $_.Trim() } | Where-Object { $_ -match $vcRegex })
+                foreach ($dep in $depImports) {
+                  if (-not $seenVc.Contains($dep)) {
+                    $queue.Enqueue($dep)
+                  }
+                }
+              }
+            }
+            Write-Host "Resolved app-local VC++ runtime closure: $($resolvedVcDllNames -join ', ')"
+          }
+          & node @pkgArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Verify portable ZIP integrity (headers, Deflate streams, CRC-32, non-empty payloads) with .NET ZipFile.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $portableZip))
+          try {
+            $entryNames = @($archive.Entries | Select-Object -ExpandProperty FullName)
+            $requiredEntries = @(
+              "Nami/Nami.exe",
+              "Nami/portable",
+              "Nami/THIRD_PARTY_NOTICES.md",
+              "Nami/models/ocr/PP-OCRv5_mobile_det.onnx",
+              "Nami/models/ocr/PP-OCRv5_server_rec_fp16.keys.txt",
+              "Nami/models/ocr/PP-OCRv5_server_rec_fp16.onnx"
+            )
+            if ($env:DIRECTML_BUNDLED -eq "true") {
+              $requiredEntries += "Nami/DirectML.dll"
+            }
+            foreach ($vcDll in $resolvedVcDllNames) {
+              $requiredEntries += "Nami/$vcDll"
+            }
+            foreach ($req in $requiredEntries) {
+              if ($entryNames -notcontains $req) {
+                Write-Error "Portable ZIP missing expected entry: $req"
+                exit 1
+              }
+            }
+            foreach ($entry in $archive.Entries) {
+              if ($entry.Length -le 0) {
+                Write-Error "Portable ZIP entry is empty: $($entry.FullName)"
+                exit 1
+              }
+              $stream = $entry.Open()
+              try {
+                $stream.CopyTo([System.IO.Stream]::Null)
+              } finally {
+                $stream.Dispose()
+              }
+            }
+          } finally {
+            $archive.Dispose()
           }
 
       - name: Collect Windows artifacts
@@ -402,6 +526,11 @@ jobs:
             exit 1
           }
           Copy-Item "src-tauri\target\release\bundle\nsis\*.exe" "release-artifacts\"
+          $zipFiles = Get-ChildItem "release-artifacts\*-portable.zip" -ErrorAction SilentlyContinue
+          if (-not $zipFiles) {
+            Write-Error "No portable .zip archive was produced."
+            exit 1
+          }
           $sigFiles = Get-ChildItem "src-tauri\target\release\bundle\nsis\*.exe.sig" -ErrorAction SilentlyContinue
           if ($env:UPDATER_SIGNED -eq "true") {
             if (-not $sigFiles) {
@@ -417,6 +546,11 @@ jobs:
         uses: actions/attest@v4
         with:
           subject-path: release-artifacts/*.exe
+
+      - name: Attest Windows portable ZIP build provenance
+        uses: actions/attest@v4
+        with:
+          subject-path: release-artifacts/*.zip
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v7
