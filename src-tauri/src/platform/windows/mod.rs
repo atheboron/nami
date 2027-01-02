@@ -139,7 +139,7 @@ pub(crate) fn windows_capabilities() -> super::Capabilities {
         accessibility_permission: false,
         screen_recording_permission: false,
         full_disk_access_permission: false,
-        auto_updater: crate::updater::configured_updater_pubkey().is_some(),
+        auto_updater: crate::updater::can_auto_update(),
         primary_modifier: "control",
     }
 }

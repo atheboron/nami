@@ -2,6 +2,7 @@ pub mod clipboard;
 pub mod database;
 pub mod model;
 pub mod net_proxy;
+pub mod portable_mode;
 pub mod shortcuts;
 pub mod sieve_cache;
 pub mod theme;

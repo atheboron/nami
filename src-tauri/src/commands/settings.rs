@@ -980,10 +980,7 @@ pub async fn storage_open_data_dir(window: Webview, app: AppHandle) -> Result<()
     if !platform::capabilities().clipboard_open_target {
         return Err("platform_unavailable".into());
     }
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "storage_unavailable".to_owned())?;
+    let dir = crate::clipboard_runtime::app_data_dir(&app)?;
     let execution = tauri::async_runtime::spawn_blocking(move || {
         let _ = std::fs::create_dir_all(&dir);
         #[cfg(unix)]
@@ -1139,10 +1136,7 @@ pub async fn storage_backup_and_reset(window: Webview, app: AppHandle) -> Result
     if nami::lock_or_recover(&state.storage_error).is_none() {
         return Err("storage_healthy".into());
     }
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "storage_unavailable".to_owned())?;
+    let dir = crate::clipboard_runtime::app_data_dir(&app)?;
     let reset_app = app.clone();
     let capture_enabled =
         crate::initial_clipboard_capture_enabled(platform::capabilities().clipboard_write);

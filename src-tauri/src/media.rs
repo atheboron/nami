@@ -352,8 +352,7 @@ pub(crate) fn rewrite_page_source_icons(page: &mut ClipboardPage) {
 }
 
 pub(crate) fn thumb_cache_dir(app: &AppHandle) -> Option<PathBuf> {
-    app.path()
-        .app_cache_dir()
+    crate::clipboard_runtime::app_cache_dir(app)
         .ok()
         .map(|root| root.join("clipboard-thumbs"))
 }
@@ -961,7 +960,7 @@ pub(crate) fn prune_stale_caches(
     drag_max_age: std::time::Duration,
     prune_link_preview: bool,
 ) -> StaleCachePruneOutcome {
-    let Ok(cache_root) = app.path().app_cache_dir() else {
+    let Ok(cache_root) = crate::clipboard_runtime::app_cache_dir(app) else {
         return StaleCachePruneOutcome::default();
     };
     let mut outcome = prune_stale_caches_in(
@@ -1026,7 +1025,7 @@ pub(crate) fn app_cache_bytes_in(cache_root: &Path) -> u64 {
 }
 
 pub(crate) fn app_cache_bytes(app: &AppHandle) -> u64 {
-    let Ok(cache_root) = app.path().app_cache_dir() else {
+    let Ok(cache_root) = crate::clipboard_runtime::app_cache_dir(app) else {
         return 0;
     };
     app_cache_bytes_in(&cache_root)
@@ -1034,7 +1033,7 @@ pub(crate) fn app_cache_bytes(app: &AppHandle) -> u64 {
 
 pub(crate) async fn clear_all_app_caches(app: &AppHandle) -> u64 {
     let lp_root = crate::link_preview::cache_root(app);
-    let cache_root = app.path().app_cache_dir().ok();
+    let cache_root = crate::clipboard_runtime::app_cache_dir(app).ok();
     let app_for_clear = app.clone();
     let removed_bytes = tauri::async_runtime::spawn_blocking(move || {
         let state = app_for_clear.state::<AppState>();

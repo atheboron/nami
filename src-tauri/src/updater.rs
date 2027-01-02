@@ -21,6 +21,31 @@ pub(crate) fn configured_updater_pubkey() -> Option<&'static str> {
         .filter(|value| !value.is_empty())
 }
 
+/// Pure helper deciding whether signed NSIS auto-updates should be active.
+/// Portable Windows builds always fall back to manual GitHub Releases downloads so clicking
+/// update never launches the NSIS installer over a system install directory.
+pub(crate) fn supports_auto_update(
+    is_windows_native: bool,
+    is_portable: bool,
+    has_pubkey: bool,
+) -> bool {
+    is_windows_native && !is_portable && has_pubkey
+}
+
+/// Returns `true` when in-app NSIS auto-updates are active for the current runtime.
+#[cfg_attr(
+    not(all(target_os = "windows", not(feature = "portable-ui"))),
+    allow(dead_code)
+)]
+pub(crate) fn can_auto_update() -> bool {
+    // Cross-platform: only non-portable native Windows builds with a signing pubkey support NSIS self-update.
+    supports_auto_update(
+        cfg!(all(target_os = "windows", not(feature = "portable-ui"))),
+        nami::portable_mode::is_portable(),
+        configured_updater_pubkey().is_some(),
+    )
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateCheckResult {
@@ -261,7 +286,9 @@ pub(crate) async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResu
     let current_version = app.package_info().version.to_string();
 
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-    if let Some(pubkey) = configured_updater_pubkey() {
+    if let Some(pubkey) =
+        configured_updater_pubkey().filter(|_| !nami::portable_mode::is_portable())
+    {
         let updater =
             build_windows_updater(app, pubkey, UPDATER_CHECK_TIMEOUT, "update_check_failed")?;
         let found = match updater.check().await {
@@ -310,7 +337,9 @@ pub(crate) async fn check_for_updates(app: &AppHandle) -> Result<UpdateCheckResu
 
 pub(crate) async fn install_update(app: &AppHandle) -> Result<(), String> {
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-    if let Some(pubkey) = configured_updater_pubkey() {
+    if let Some(pubkey) =
+        configured_updater_pubkey().filter(|_| !nami::portable_mode::is_portable())
+    {
         let Some(_flight) = InstallFlightGuard::try_acquire() else {
             return Err("update_already_in_progress".into());
         };
@@ -415,5 +444,13 @@ mod tests {
             GITHUB_RELEASES_URL
         );
         assert_eq!(safe_release_url(None), GITHUB_RELEASES_URL);
+    }
+
+    #[test]
+    fn portable_windows_builds_disable_nsis_auto_update() {
+        assert!(supports_auto_update(true, false, true));
+        assert!(!supports_auto_update(true, true, true));
+        assert!(!supports_auto_update(true, false, false));
+        assert!(!supports_auto_update(false, false, true));
     }
 }

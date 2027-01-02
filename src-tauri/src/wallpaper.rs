@@ -151,7 +151,12 @@ impl Drop for StagedWallpaper {
     allow(dead_code)
 )]
 pub(crate) fn create_wallpaper_drop_temp_dir() -> Result<PathBuf, String> {
-    let dir = std::env::temp_dir().join(format!(
+    // Cross-platform: keep dropped wallpaper temp files inside `<exe_dir>/data/cache/` in Windows
+    // portable mode so crashed sessions never leak images into `%LOCALAPPDATA%\Temp`.
+    let base = nami::portable_mode::cache_dir()
+        .map(|cache| cache.join("wallpaper-drops"))
+        .unwrap_or_else(std::env::temp_dir);
+    let dir = base.join(format!(
         "nami-wallpaper-drop-{}",
         uuid::Uuid::new_v4().simple()
     ));

@@ -328,8 +328,7 @@ pub(super) fn now_secs() -> u64 {
 }
 
 pub(crate) fn cache_root(app: &AppHandle) -> Option<PathBuf> {
-    app.path()
-        .app_cache_dir()
+    crate::clipboard_runtime::app_cache_dir(app)
         .ok()
         .map(|root| root.join("link-previews"))
 }

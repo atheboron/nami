@@ -930,14 +930,26 @@ fn main() {
         return;
     }
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-    if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
-        // Share a single Chromium renderer process across Nami's same-origin windows and
-        // turn off unused browser background subsystems to keep active WebView2 RAM lean.
-        unsafe {
-            std::env::set_var(
-                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                "--renderer-process-limit=1 --disable-background-networking --disable-features=msEdgeMouseGestureDefaultEnabled,msWebOOUI,msPdfOOUI,MediaRouter",
-            );
+    {
+        // Cross-platform: keep WebView2 user data inside `<exe_dir>/data/webview2` in
+        // Windows portable mode so `%LOCALAPPDATA%` stays clean.
+        if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+            if let Some(wv_dir) = nami::portable_mode::webview_dir() {
+                let _ = std::fs::create_dir_all(&wv_dir);
+                unsafe {
+                    std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &wv_dir);
+                }
+            }
+        }
+        if std::env::var_os("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_none() {
+            // Share a single Chromium renderer process across Nami's same-origin windows and
+            // turn off unused browser background subsystems to keep active WebView2 RAM lean.
+            unsafe {
+                std::env::set_var(
+                    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                    "--renderer-process-limit=1 --disable-background-networking --disable-features=msEdgeMouseGestureDefaultEnabled,msWebOOUI,msPdfOOUI,MediaRouter",
+                );
+            }
         }
     }
 
@@ -958,7 +970,7 @@ fn main() {
             media::handle_uri_scheme_request,
         );
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
-    let builder = if updater::configured_updater_pubkey().is_some() {
+    let builder = if updater::can_auto_update() {
         builder.plugin(tauri_plugin_updater::Builder::new().build())
     } else {
         builder
@@ -1318,7 +1330,8 @@ fn main() {
                 windows::start_ui_regression(app.handle()).map_err(std::io::Error::other)?;
                 return Ok(());
             }
-            let directory = app.path().app_data_dir()?;
+            let directory =
+                clipboard_runtime::app_data_dir(app.handle()).map_err(std::io::Error::other)?;
             let loaded = std::thread::spawn(move || -> Result<_, String> {
                 std::fs::create_dir_all(&directory).map_err(|_| "storage_unavailable")?;
                 #[cfg(unix)]

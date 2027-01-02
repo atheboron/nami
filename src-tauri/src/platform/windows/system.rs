@@ -250,6 +250,9 @@ fn lookup_discovered_app(bundle_id: &str) -> Option<AppMetaRecord> {
 }
 
 fn app_paths_file() -> Option<PathBuf> {
+    if let Some(portable_path) = nami::portable_mode::app_paths_file() {
+        return Some(portable_path);
+    }
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;
@@ -1004,6 +1007,9 @@ pub fn apply_app_theme(_theme: nami::theme::ThemeId) {
 // ---------------------------------------------------------------------------
 
 fn window_sizes_path() -> Option<PathBuf> {
+    if let Some(portable_path) = nami::portable_mode::window_sizes_path() {
+        return Some(portable_path);
+    }
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))?;

@@ -1132,6 +1132,16 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
     };
 
     #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
+    let portable_wv_dir = if let Some(wv_dir) = nami::portable_mode::webview_dir() {
+        // Cross-platform: verify the portable WebView2 user-data directory is writable before
+        // creating any native host window so read-only portable folders never leak zombie windows.
+        std::fs::create_dir_all(&wv_dir).map_err(|_| "window_create".to_owned())?;
+        Some(wv_dir)
+    } else {
+        None
+    };
+
+    #[cfg(all(target_os = "windows", not(feature = "portable-ui")))]
     let window = if label == "clipboard" {
         // Use a child WebView2 with auto-resize disabled so the single WebView2 stays at full
         // dual-pane canvas width (`clipboard_width + clipboard_detail_width`) and never reflows
@@ -1154,18 +1164,26 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             .center()
             .build()
             .map_err(|_| "window_create")?;
-        let webview_builder =
+        let mut webview_builder =
             tauri::webview::WebviewBuilder::new("clipboard", WebviewUrl::App("index.html".into()))
                 .transparent(true)
                 .focused(false)
                 .on_navigation(crate::is_allowed_app_navigation);
-        let child = win
-            .add_child(
-                webview_builder,
-                LogicalPosition::new(0.0, 0.0),
-                LogicalSize::new(full_w, height),
-            )
-            .map_err(|_| "window_create")?;
+        // Cross-platform: redirect WebView2 user data into `<exe_dir>/data/webview2` in portable mode.
+        if let Some(wv_dir) = portable_wv_dir {
+            webview_builder = webview_builder.data_directory(wv_dir);
+        }
+        let child = match win.add_child(
+            webview_builder,
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(full_w, height),
+        ) {
+            Ok(child) => child,
+            Err(_) => {
+                let _ = win.destroy();
+                return Err("window_create".into());
+            }
+        };
         let _ = child.set_auto_resize(false);
         configure_windows_webview(app, &child, "clipboard");
         attach_clipboard_host_subclass(app, &win, &child);
@@ -1193,18 +1211,26 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
             .center()
             .build()
             .map_err(|_| "window_create")?;
-        let webview_builder =
+        let mut webview_builder =
             tauri::webview::WebviewBuilder::new("settings", WebviewUrl::App("index.html".into()))
                 .disable_drag_drop_handler()
                 .focused(false)
                 .on_navigation(crate::is_allowed_app_navigation);
-        let child = win
-            .add_child(
-                webview_builder,
-                LogicalPosition::new(0.0, 0.0),
-                LogicalSize::new(width, height),
-            )
-            .map_err(|_| "window_create")?;
+        // Cross-platform: redirect WebView2 user data into `<exe_dir>/data/webview2` in portable mode.
+        if let Some(wv_dir) = portable_wv_dir {
+            webview_builder = webview_builder.data_directory(wv_dir);
+        }
+        let child = match win.add_child(
+            webview_builder,
+            LogicalPosition::new(0.0, 0.0),
+            LogicalSize::new(width, height),
+        ) {
+            Ok(child) => child,
+            Err(_) => {
+                let _ = win.destroy();
+                return Err("window_create".into());
+            }
+        };
         let _ = child.set_auto_resize(false);
         configure_windows_webview(app, &child, "settings");
         attach_settings_host_subclass(app, &win, &child);
@@ -1212,7 +1238,7 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
         platform::apply_settings_window_chrome(&win, mode);
         win
     } else {
-        let webview_win =
+        let mut webview_win_builder =
             WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html".into()))
                 .on_navigation(crate::is_allowed_app_navigation)
                 .title("Nami")
@@ -1224,9 +1250,12 @@ fn create(app: &AppHandle, label: &str) -> Result<Window, String> {
                 .skip_taskbar(true)
                 .visible(false)
                 .focused(false)
-                .center()
-                .build()
-                .map_err(|_| "window_create")?;
+                .center();
+        // Cross-platform: redirect WebView2 user data into `<exe_dir>/data/webview2` in portable mode.
+        if let Some(wv_dir) = portable_wv_dir {
+            webview_win_builder = webview_win_builder.data_directory(wv_dir);
+        }
+        let webview_win = webview_win_builder.build().map_err(|_| "window_create")?;
         if let Some(view) = app.get_webview(label) {
             configure_windows_webview(app, &view, "translation");
         }

@@ -658,10 +658,7 @@ pub(crate) async fn prepare_drag_item(
     app: &AppHandle,
     id: String,
 ) -> Result<(platform::DragItem, bool), String> {
-    let cache_dir = app
-        .path()
-        .app_cache_dir()
-        .map_err(|_| "storage_unavailable")?;
+    let cache_dir = app_cache_dir(app)?;
     let payload = {
         let state = app.state::<AppState>();
         let _write = state.clipboard_writes.lock().await;
@@ -1668,8 +1665,22 @@ pub(crate) fn should_persist_internal_text_copy(state: &AppState, text: &str) ->
 }
 
 pub(crate) fn app_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    // Cross-platform: Windows portable builds keep all data under `<exe_dir>/data/`.
+    if let Some(portable_dir) = nami::portable_mode::data_dir() {
+        return Ok(portable_dir.to_path_buf());
+    }
     app.path()
         .app_data_dir()
+        .map_err(|_| "storage_unavailable".into())
+}
+
+pub(crate) fn app_cache_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    // Cross-platform: Windows portable builds keep all caches under `<exe_dir>/data/cache/`.
+    if let Some(portable_cache) = nami::portable_mode::cache_dir() {
+        return Ok(portable_cache);
+    }
+    app.path()
+        .app_cache_dir()
         .map_err(|_| "storage_unavailable".into())
 }
 
