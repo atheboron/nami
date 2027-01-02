@@ -110,8 +110,8 @@ pub use target_and_paste::{
 };
 #[allow(unused_imports)]
 pub(crate) use target_and_paste::{
-    app_is_active, frontmost_is_self, hid_idle_duration, list_excluded_app_candidates,
-    pick_excluded_app, target_blocked_by_uipi,
+    app_is_active, frontmost_is_self, hid_idle_duration, is_self_source_bundle_id,
+    list_excluded_app_candidates, pick_excluded_app, target_blocked_by_uipi,
 };
 
 /// Returns the capability matrix for a native Windows build.

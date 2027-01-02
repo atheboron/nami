@@ -273,13 +273,32 @@ impl HistoryDatabase {
         directory_paths: Option<&[String]>,
         prepared_blobs: Option<&PreparedExternalBlobs>,
     ) -> Result<ClipboardRecordMeta, String> {
+        self.clipboard_insert_capture_meta_prepared_with_source_policy(
+            record,
+            representation,
+            formatting,
+            directory_paths,
+            prepared_blobs,
+            false,
+        )
+    }
+
+    pub fn clipboard_insert_capture_meta_prepared_with_source_policy(
+        &mut self,
+        record: &ClipboardRecord,
+        representation: Option<&ClipboardFileRepresentation>,
+        formatting: Option<ClipboardTextFormatting>,
+        directory_paths: Option<&[String]>,
+        prepared_blobs: Option<&PreparedExternalBlobs>,
+        preserve_duplicate_source: bool,
+    ) -> Result<ClipboardRecordMeta, String> {
         self.insert_clipboard_record_meta(
             record,
             representation,
             formatting.map(Cow::Owned),
             directory_paths,
             true,
-            false,
+            preserve_duplicate_source,
             None,
             prepared_blobs,
         )

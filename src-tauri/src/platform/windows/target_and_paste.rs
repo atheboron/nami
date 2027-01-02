@@ -628,6 +628,16 @@ fn self_aumid() -> Option<String> {
     process_aumid(std::process::id()).map(|id| id.to_ascii_lowercase())
 }
 
+// Cross-platform: Windows clipboard capture currently skips self-owned writes in
+// resolve_clipboard_source_pair, while shared runtime helpers match self bundle IDs
+// uniformly across macOS and Windows.
+pub(crate) fn is_self_source_bundle_id(bundle_id: &str) -> bool {
+    let lower = bundle_id.to_ascii_lowercase();
+    lower == nami::APP_BUNDLE_ID
+        || self_bundle_id().is_some_and(|id| id == lower)
+        || self_aumid().is_some_and(|id| id == lower)
+}
+
 fn process_aumid(pid: u32) -> Option<String> {
     if pid == 0 {
         return None;

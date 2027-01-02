@@ -811,7 +811,6 @@ fn valid_source_bundle_id(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
         || trimmed.len() > 256
-        || trimmed == nami::APP_BUNDLE_ID
         || !trimmed.contains('.')
         || trimmed
             .chars()

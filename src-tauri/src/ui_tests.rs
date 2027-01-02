@@ -10916,28 +10916,10 @@ return {ready:!!preview&&!!trigger&&!copy&&!paste&&imgTab?.getAttribute('aria-se
                     .into(),
             );
         }
-        // Hide Nami UI Tests briefly so macOS hands menuBarOwningApplication back to the
-        // existing external Regular app, then verify live NSWorkspace + screencaptureui
-        // screenshot attribution & exclusion blocking (#4) without touching personal apps.
-        on_main(app, |_| {
-            crate::platform::test_hide_self_for_external_owner();
-            Ok(())
+        let live_screenshot_attribution = on_main(app, |_| {
+            crate::platform::test_verify_screenshot_source_attribution()
         })?;
-        let external_owner_deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while std::time::Instant::now() < external_owner_deadline {
-            if on_main(app, |_| {
-                Ok(crate::platform::test_has_external_menu_bar_owner())
-            })? {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        }
-        let live_screenshot_exclusion = on_main(app, |_| {
-            let result = crate::platform::test_verify_excluded_screenshot_capture();
-            crate::platform::test_unhide_self();
-            result
-        })?;
-        samples.push(live_screenshot_exclusion);
+        samples.push(live_screenshot_attribution);
         // Re-open clipboard + detail and restore previous pin state for subsequent checks.
         on_main(app, move |app| {
             show(app, "clipboard")?;

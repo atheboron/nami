@@ -42,152 +42,21 @@ fn clipboard_exclusion_follows_one_version_across_multiple_activations() {
 }
 
 #[test]
-fn clipboard_focus_preserves_source_on_fast_switch_and_never_misattributes_self_copy() {
-    let snap = |pid: i32, bundle: &str, is_regular: bool| super::AppSnapshot {
-        pid,
-        is_regular,
-        target: None,
-        bundle_id: Some(bundle.into()),
-        name: Some(bundle.into()),
+fn snapshot_app_info_allows_nami_self_attribution() {
+    let snapshot = super::AppSnapshot {
+        bundle_id: Some(nami::APP_BUNDLE_ID.into()),
+        name: Some("Nami".into()),
         bundle_path: None,
         executable_path: None,
     };
-    let self_pid = 999;
-    let mut focus = super::ClipboardFocus::default();
-
-    // Active in Chrome at version 10; user copies (version -> 11) and opens Nami before poll.
-    focus.observe_snapshot(
-        Some(snap(101, "com.google.Chrome", true)),
-        10,
-        self_pid,
-        true,
-    );
-    focus.observe_snapshot(
-        Some(snap(self_pid, nami::APP_BUNDLE_ID, false)),
-        11,
-        self_pid,
-        true,
-    );
+    let (bundle_id, info) = super::resolve_snapshot_app_info(&snapshot, None);
+    assert_eq!(bundle_id.as_deref(), Some(nami::APP_BUNDLE_ID));
+    let info = info.expect("expected Nami source app metadata");
     assert_eq!(
-        focus.resolve(11, self_pid).and_then(|app| app.bundle_id),
-        Some("com.google.Chrome".into()),
-        "copying in Chrome then opening Nami within the poll interval must attribute Chrome"
+        info.get("bundleId").and_then(|v| v.as_str()),
+        Some(nami::APP_BUNDLE_ID)
     );
-
-    // User is now inside Nami and copies again (version -> 12): must NOT attribute Chrome.
-    assert!(focus.resolve(12, self_pid).is_none());
-
-    // User copies in Safari (version 13) then Cmd+Tabs to Terminal before poll.
-    focus.observe_snapshot(
-        Some(snap(102, "com.apple.Safari", true)),
-        12,
-        self_pid,
-        true,
-    );
-    focus.observe_snapshot(
-        Some(snap(103, "com.apple.Terminal", true)),
-        13,
-        self_pid,
-        true,
-    );
-    assert_eq!(
-        focus.resolve(13, self_pid).and_then(|app| app.bundle_id),
-        Some("com.apple.Safari".into()),
-        "activation notification observing an already-changed pasteboard attributes departing app"
-    );
-
-    // Multiple distinct Regular external apps switching on the same version becomes ambiguous.
-    focus.observe_snapshot(Some(snap(104, "com.apple.Notes", true)), 13, self_pid, true);
-    assert!(focus.resolve(13, self_pid).is_none());
-
-    // Exclusion still blocks when the departing app is excluded.
-    assert!(focus.blocks(13, |id| id == "com.apple.Safari"));
-}
-
-#[test]
-fn screenshot_accessory_overlay_attributes_underlying_regular_app_and_keeps_exclusion() {
-    let snap = |pid: i32, bundle: &str, is_regular: bool| super::AppSnapshot {
-        pid,
-        is_regular,
-        target: None,
-        bundle_id: Some(bundle.into()),
-        name: Some(bundle.into()),
-        bundle_path: None,
-        executable_path: None,
-    };
-    let self_pid = 999;
-    let mut focus = super::ClipboardFocus::default();
-
-    // User views Chrome (Regular), opens PixPin (Accessory), screenshots & copies (v=20 -> 21),
-    // and PixPin closes back to Chrome.
-    focus.observe_snapshot(
-        Some(snap(101, "com.google.Chrome", true)),
-        20,
-        self_pid,
-        true,
-    );
-    focus.observe_snapshot(
-        Some(snap(201, "com.depthpicture.PixPin", false)),
-        20,
-        self_pid,
-        true,
-    );
-    focus.observe_snapshot(
-        Some(snap(101, "com.google.Chrome", true)),
-        21,
-        self_pid,
-        true,
-    );
-    assert_eq!(
-        focus.resolve(21, self_pid).and_then(|app| app.bundle_id),
-        Some("com.google.Chrome".into()),
-        "screenshot tool closing back to Chrome must attribute Chrome, not PixPin"
-    );
-    // Exclusion must STILL catch PixPin if the user explicitly excluded it.
-    assert!(focus.blocks(21, |id| id == "com.depthpicture.PixPin"));
-
-    // User immediately opens Nami on the same version 21 right after PixPin closed back to Chrome.
-    focus.observe_snapshot(
-        Some(snap(self_pid, nami::APP_BUNDLE_ID, false)),
-        21,
-        self_pid,
-        true,
-    );
-    assert_eq!(
-        focus.resolve(21, self_pid).and_then(|app| app.bundle_id),
-        Some("com.google.Chrome".into()),
-        "PixPin -> Chrome -> Nami on the same version must still attribute Chrome"
-    );
-
-    // User screenshots Safari with PixPin and poll ticks before PixPin dismisses:
-    // focus remembers Safari as last_regular and flags PixPin as non-regular so regular_foreground_snapshot wins.
-    focus.observe_snapshot(
-        Some(snap(102, "com.apple.Safari", true)),
-        22,
-        self_pid,
-        true,
-    );
-    focus.observe_snapshot(
-        Some(snap(201, "com.depthpicture.PixPin", false)),
-        22,
-        self_pid,
-        true,
-    );
-    let active_overlay = focus
-        .resolve(23, self_pid)
-        .expect("expected overlay snapshot");
-    assert!(!active_overlay.is_regular);
-    assert_eq!(
-        focus
-            .last_regular
-            .as_ref()
-            .and_then(|app| app.bundle_id.as_deref()),
-        Some("com.apple.Safari")
-    );
-
-    // Real macOS bundles: screencaptureui is LSUIElement (accessory), Finder is Regular.
-    assert!(super::bundle_is_accessory("com.apple.screencaptureui"));
-    assert!(!super::bundle_is_accessory("com.apple.finder"));
+    assert_eq!(info.get("name").and_then(|v| v.as_str()), Some("Nami"));
 }
 
 #[test]
@@ -234,7 +103,8 @@ fn finder_icon_renders_valid_40px_png_and_populates_cache() {
         .1
         .as_deref()
         .is_some_and(|url| url.starts_with("data:image/png;base64,")));
-    assert!(super::application_icon_png(nami::APP_BUNDLE_ID).is_none());
+    assert!(super::application_icon_png(nami::APP_BUNDLE_ID).is_some());
+    assert!(super::application_icon_png("").is_none());
 }
 
 #[test]
@@ -545,60 +415,198 @@ fn logical_bitmap_dimensions_converts_retina_pixels_to_points() {
 }
 
 #[test]
-fn excluded_regular_foreground_blocks_accessory_fallback() {
-    let make_app = |pid: i32, bundle: &str, is_regular: bool| super::AppSnapshot {
-        pid,
-        is_regular,
-        target: None,
+fn resolve_clipboard_source_covers_exclusions_latch_remote_and_helper_bundles() {
+    let snap = |bundle: &str, name: &str| super::AppSnapshot {
         bundle_id: Some(bundle.into()),
-        name: None,
+        name: Some(name.into()),
         bundle_path: None,
         executable_path: None,
     };
-    let excluded = |bundle: &str| bundle == "com.apple.Passwords";
-    let passwords = make_app(200, "com.apple.Passwords", true);
-    let safari = make_app(100, "com.apple.Safari", true);
+    let resolve_bundle = |bundle: &str| {
+        Some((
+            Some(bundle.to_owned()),
+            serde_json::json!({ "bundleId": bundle, "name": bundle }),
+        ))
+    };
+    let resolve_remote = || {
+        serde_json::json!({
+            "bundleId": super::UNIVERSAL_CLIPBOARD_BUNDLE_ID,
+            "name": "Universal Clipboard",
+        })
+    };
+    let resolve_snapshot = |snapshot: &super::AppSnapshot, _live: bool| {
+        let bundle = snapshot.bundle_id.clone();
+        let info = bundle
+            .as_ref()
+            .map(|id| serde_json::json!({ "bundleId": id, "name": snapshot.name.as_deref().unwrap_or(id) }));
+        (bundle, info)
+    };
+    let bundle_of = |res: Option<Option<serde_json::Value>>| {
+        res.flatten().and_then(|v| {
+            v.get("bundleId")
+                .and_then(|b| b.as_str())
+                .map(str::to_owned)
+        })
+    };
 
-    // Excluded menu bar owner must return Excluded rather than falling through to older Safari.
-    assert!(matches!(
-        super::resolve_regular_foreground(
-            1,
-            Some(passwords.clone()),
-            Some(safari.clone()),
-            &excluded
-        ),
-        super::RegularForeground::Excluded
-    ));
-
-    // When menu bar owner is absent/non-regular, excluded last_regular must also return Excluded.
-    assert!(matches!(
-        super::resolve_regular_foreground(1, None, Some(passwords), &excluded),
-        super::RegularForeground::Excluded
-    ));
-
-    // Non-excluded menu bar owner wins over an older excluded last_regular.
-    match super::resolve_regular_foreground(
-        1,
-        Some(safari),
-        Some(make_app(200, "com.apple.Passwords", true)),
-        &excluded,
-    ) {
-        super::RegularForeground::Allowed(snap) => {
-            assert_eq!(snap.bundle_id.as_deref(), Some("com.apple.Safari"));
-        }
-        other => panic!("expected Allowed(Safari), got {other:?}"),
-    }
-
-    // Self PID is skipped cleanly.
-    assert!(matches!(
-        super::resolve_regular_foreground(
-            1,
-            Some(make_app(1, nami::APP_BUNDLE_ID, true)),
+    // 1. Explicit org.nspasteboard.source attributes itself and respects exclusion.
+    let mut focus = super::ClipboardFocus::default();
+    assert!(super::resolve_clipboard_source_with(
+        &mut focus,
+        10,
+        vec!["com.google.Chrome".into()],
+        false,
+        Some(&snap("com.google.Chrome", "Chrome")),
+        None,
+        Some("com.apple.screencaptureui"),
+        false,
+        &|id| id == "com.apple.screencaptureui",
+        resolve_bundle,
+        resolve_remote,
+        resolve_snapshot,
+    )
+    .is_none());
+    assert_eq!(
+        bundle_of(super::resolve_clipboard_source_with(
+            &mut focus,
+            11,
+            vec!["com.google.Chrome".into()],
+            false,
+            Some(&snap("com.google.Chrome", "Chrome")),
             None,
-            &excluded
+            Some("com.apple.screencaptureui"),
+            false,
+            &|id| id == "com.apple.Passwords",
+            resolve_bundle,
+            resolve_remote,
+            resolve_snapshot,
+        ))
+        .as_deref(),
+        Some("com.apple.screencaptureui")
+    );
+
+    // 2. Excluded foreground/departing app blocks even when explicit source or remote flag is set.
+    focus.observe_bundles(
+        vec![
+            "com.1password.1password".into(),
+            "com.1password.helper".into(),
+        ],
+        12,
+    );
+    assert!(super::resolve_clipboard_source_with(
+        &mut focus,
+        12,
+        vec!["com.google.Chrome".into()],
+        false,
+        Some(&snap("com.google.Chrome", "Chrome")),
+        None,
+        Some("com.apple.screencaptureui"),
+        false,
+        &|id| id == "com.1password.1password",
+        resolve_bundle,
+        resolve_remote,
+        resolve_snapshot,
+    )
+    .is_none());
+    assert!(super::resolve_clipboard_source_with(
+        &mut focus,
+        12,
+        vec!["com.google.Chrome".into()],
+        false,
+        Some(&snap("com.google.Chrome", "Chrome")),
+        None,
+        None,
+        true,
+        &|id| id == "com.1password.1password",
+        resolve_bundle,
+        resolve_remote,
+        resolve_snapshot,
+    )
+    .is_none());
+
+    // 3. Universal Clipboard returns remote metadata when not blocked.
+    assert_eq!(
+        bundle_of(super::resolve_clipboard_source_with(
+            &mut focus,
+            13,
+            vec!["com.google.Chrome".into()],
+            false,
+            Some(&snap("com.google.Chrome", "Chrome")),
+            None,
+            None,
+            true,
+            &|_| false,
+            resolve_bundle,
+            resolve_remote,
+            resolve_snapshot,
+        ))
+        .as_deref(),
+        Some(super::UNIVERSAL_CLIPBOARD_BUNDLE_ID)
+    );
+
+    // 4. External copy followed by immediate Nami summon uses latched external source,
+    // while in-Nami screenshot/copy without latch attributes Nami itself.
+    let chrome = snap("com.google.Chrome", "Chrome");
+    let nami = snap(nami::APP_BUNDLE_ID, "Nami");
+    assert_eq!(
+        bundle_of(super::resolve_clipboard_source_with(
+            &mut focus,
+            14,
+            vec![nami::APP_BUNDLE_ID.into()],
+            true,
+            Some(&nami),
+            Some(&chrome),
+            None,
+            false,
+            &|_| false,
+            resolve_bundle,
+            resolve_remote,
+            resolve_snapshot,
+        ))
+        .as_deref(),
+        Some("com.google.Chrome")
+    );
+    assert_eq!(
+        bundle_of(super::resolve_clipboard_source_with(
+            &mut focus,
+            15,
+            vec![nami::APP_BUNDLE_ID.into()],
+            true,
+            Some(&nami),
+            None,
+            None,
+            false,
+            &|_| false,
+            resolve_bundle,
+            resolve_remote,
+            resolve_snapshot,
+        ))
+        .as_deref(),
+        Some(nami::APP_BUNDLE_ID)
+    );
+
+    // 5. Missing frontmost returns Some(None); overflowing focus history fails closed.
+    assert_eq!(
+        super::resolve_clipboard_source_with(
+            &mut focus,
+            16,
+            Vec::new(),
+            false,
+            None,
+            None,
+            None,
+            false,
+            &|_| false,
+            resolve_bundle,
+            resolve_remote,
+            resolve_snapshot,
         ),
-        super::RegularForeground::Unavailable
-    ));
+        Some(None)
+    );
+    for idx in 0..=super::MAX_CLIPBOARD_FOCUS_SOURCES {
+        focus.observe_bundle(Some(format!("com.test.app{idx}")), 17);
+    }
+    assert!(focus.blocks(17, |_| false));
 }
 
 #[test]

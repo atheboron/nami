@@ -878,8 +878,12 @@ fn show_entry(app: &AppHandle, target: &str, capture: bool) -> Result<(), String
             return Ok(());
         }
     }
-    if target == "clipboard" && state.clipboard_enabled.load(Ordering::SeqCst) {
-        state.capture_suspend.request_poll();
+    if state.clipboard_enabled.load(Ordering::SeqCst) {
+        let last_known = state.clipboard_version.load(Ordering::SeqCst);
+        crate::platform::latch_external_clipboard_source_before_activate(last_known);
+        if target == "clipboard" {
+            state.capture_suspend.request_poll();
+        }
     }
     let settings_existed = target == "settings" && app.get_window("settings").is_some();
     let clipboard_existed = target == "clipboard" && app.get_window("clipboard").is_some();

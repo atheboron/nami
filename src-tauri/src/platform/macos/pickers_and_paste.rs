@@ -295,7 +295,9 @@ pub(super) fn app_icon_cache() -> &'static Mutex<AppIconCache> {
     APP_ICON_CACHE.get_or_init(|| Mutex::new(AppIconCache::default()))
 }
 
-unsafe fn bundle_metadata_at_path(path: &std::path::Path) -> (Option<String>, Option<String>) {
+pub(super) unsafe fn bundle_metadata_at_path(
+    path: &std::path::Path,
+) -> (Option<String>, Option<String>) {
     let Some(path_str) = path.to_str() else {
         return (None, None);
     };
@@ -312,7 +314,7 @@ unsafe fn bundle_metadata_at_path(path: &std::path::Path) -> (Option<String>, Op
     (bundle_id, name)
 }
 
-pub(super) unsafe fn workspace_bundle_path_for_id(
+unsafe fn workspace_bundle_path_for_id(
     workspace: *mut AnyObject,
     bundle_id: &str,
 ) -> Option<std::path::PathBuf> {
@@ -324,7 +326,7 @@ pub(super) unsafe fn workspace_bundle_path_for_id(
     path.map(|value| std::path::PathBuf::from(value.to_string()))
 }
 
-pub(super) unsafe fn running_app_for_bundle_id(bundle_id: &str) -> Option<Retained<AnyObject>> {
+unsafe fn running_app_for_bundle_id(bundle_id: &str) -> Option<Retained<AnyObject>> {
     let apps: Option<Retained<NSArray<AnyObject>>> = msg_send![
         class!(NSRunningApplication),
         runningApplicationsWithBundleIdentifier: &*NSString::from_str(bundle_id)
@@ -398,9 +400,6 @@ pub(super) fn app_info_for_bundle_id_with_id(
         .bundle_id
         .clone()
         .unwrap_or_else(|| bundle_id.to_owned());
-    if resolved_id == NAMI_BUNDLE_ID {
-        return None;
-    }
     let icon_data_url = entry.icon_data_url().or_else(generic_app_icon_data_url);
     let name = entry.name.unwrap_or_else(|| resolved_id.clone());
     Some((
@@ -465,9 +464,6 @@ pub(super) fn resolve_snapshot_app_info(
         } else {
             snapshot.bundle_id.clone().or(outer_bundle_id)
         };
-        if bundle_id.as_deref() == Some(NAMI_BUNDLE_ID) {
-            return (Some(NAMI_BUNDLE_ID.to_owned()), None);
-        }
         let name = if climbed_helper {
             outer_name.or_else(|| snapshot.name.clone())
         } else {

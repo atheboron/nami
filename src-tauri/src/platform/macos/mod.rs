@@ -73,160 +73,62 @@ const UNIVERSAL_CLIPBOARD_BUNDLE_ID: &str = "com.apple.finder.Open-iCloudDrive";
 
 #[derive(Clone, Debug)]
 struct AppSnapshot {
-    pid: i32,
-    is_regular: bool,
-    target: Option<Target>,
     bundle_id: Option<String>,
     name: Option<String>,
     bundle_path: Option<String>,
     executable_path: Option<String>,
 }
 
-impl AppSnapshot {
-    fn same_identity(&self, other: &Self) -> bool {
-        if self.pid > 0 && other.pid > 0 {
-            self.pid == other.pid
-        } else {
-            self.bundle_id == other.bundle_id && self.bundle_path == other.bundle_path
-        }
-    }
-}
-
+/// Tracks active and departing bundle IDs (including canonical host bundle IDs for nested
+/// Helper processes) within a single pasteboard version solely to keep excluded-app blocking
+/// reliable across fast Cmd+Tab switches.
 #[derive(Default)]
 struct ClipboardFocus {
-    active: Option<AppSnapshot>,
-    last_regular: Option<AppSnapshot>,
+    active: Vec<String>,
     boundary: Option<i64>,
     outgoing: Vec<String>,
-    boundary_source: Option<AppSnapshot>,
-    boundary_ambiguous: bool,
-    boundary_from_activation: bool,
 }
 
 impl ClipboardFocus {
-    #[cfg(test)]
-    fn observe_bundle(&mut self, active: Option<String>, version: i64) {
-        let snapshot = active.map(|bundle_id| AppSnapshot {
-            pid: 0,
-            is_regular: true,
-            target: None,
-            bundle_id: Some(bundle_id),
-            name: None,
-            bundle_path: None,
-            executable_path: None,
-        });
-        self.observe_snapshot(snapshot, version, -1, true);
-    }
-
-    fn observe_snapshot(
-        &mut self,
-        next: Option<AppSnapshot>,
-        version: i64,
-        self_pid: i32,
-        from_activation: bool,
-    ) {
-        if let Some(app) = &next {
-            if app.pid != self_pid && app.is_regular {
-                self.last_regular = Some(app.clone());
-            }
-        }
-        let unchanged = match (&self.active, &next) {
-            (None, None) => true,
-            (Some(left), Some(right)) => left.same_identity(right),
-            _ => false,
-        };
-        if unchanged {
-            if next.is_some() {
-                self.active = next;
-            }
+    fn observe_bundles(&mut self, next: Vec<String>, version: i64) {
+        if self.active == next {
             return;
         }
         if self.boundary != Some(version) {
             self.boundary = Some(version);
             self.outgoing.clear();
-            self.boundary_source = None;
-            self.boundary_ambiguous = false;
-            self.boundary_from_activation = from_activation;
-        } else if from_activation {
-            self.boundary_from_activation = true;
         }
-        if let Some(previous) = std::mem::replace(&mut self.active, next) {
-            if let Some(bundle) = previous.bundle_id.as_ref() {
-                if self.outgoing.len() < MAX_CLIPBOARD_FOCUS_SOURCES
-                    && !self.outgoing.contains(bundle)
-                {
-                    self.outgoing.push(bundle.clone());
-                }
-            }
-            if previous.pid != self_pid {
-                match &self.boundary_source {
-                    None if !self.boundary_ambiguous => {
-                        self.boundary_source = Some(previous);
-                    }
-                    Some(existing) if existing.same_identity(&previous) => {}
-                    // Transient Accessory/Prohibited overlays (e.g. PixPin, screencaptureui)
-                    // entering or leaving around a Regular app do not make the Regular source ambiguous.
-                    Some(existing) if !existing.is_regular && previous.is_regular => {
-                        self.boundary_source = Some(previous);
-                    }
-                    Some(existing) if existing.is_regular && !previous.is_regular => {}
-                    _ => {
-                        self.boundary_source = None;
-                        self.boundary_ambiguous = true;
-                    }
-                }
+        let previous = std::mem::replace(&mut self.active, next);
+        for bundle in previous {
+            if self.outgoing.len() < MAX_CLIPBOARD_FOCUS_SOURCES && !self.outgoing.contains(&bundle)
+            {
+                self.outgoing.push(bundle);
             }
         }
     }
 
+    #[cfg(test)]
+    fn observe_bundle(&mut self, next: Option<String>, version: i64) {
+        self.observe_bundles(next.into_iter().collect(), version);
+    }
+
     fn blocks(&self, version: i64, excluded: impl Fn(&str) -> bool) -> bool {
-        self.active
-            .as_ref()
-            .and_then(|app| app.bundle_id.as_deref())
-            .is_some_and(&excluded)
+        self.active.iter().any(|bundle| excluded(bundle))
             || (self.boundary == Some(version)
                 && (self.outgoing.len() == MAX_CLIPBOARD_FOCUS_SOURCES
                     || self.outgoing.iter().any(|bundle| excluded(bundle))))
     }
-
-    fn resolve(&self, version: i64, self_pid: i32) -> Option<AppSnapshot> {
-        if self.boundary != Some(version) {
-            return self.active.clone().filter(|app| app.pid != self_pid);
-        }
-        if self.boundary_ambiguous {
-            return None;
-        }
-        let active_is_self_or_none = self.active.as_ref().is_none_or(|app| app.pid == self_pid);
-        if active_is_self_or_none {
-            return self.boundary_source.clone();
-        }
-        // When an Accessory/Prohibited overlay (e.g. screenshot tool) dismisses back to a
-        // Regular foreground app, attribute the capture to the Regular app being captured.
-        if self.active.as_ref().is_some_and(|app| app.is_regular)
-            && self
-                .boundary_source
-                .as_ref()
-                .is_some_and(|prev| !prev.is_regular)
-        {
-            return self.active.clone();
-        }
-        if self.boundary_from_activation {
-            self.boundary_source.clone()
-        } else {
-            None
-        }
-    }
 }
 
 static CLIPBOARD_FOCUS: Mutex<ClipboardFocus> = Mutex::new(ClipboardFocus {
-    active: None,
-    last_regular: None,
+    active: Vec::new(),
     boundary: None,
     outgoing: Vec::new(),
-    boundary_source: None,
-    boundary_ambiguous: false,
-    boundary_from_activation: false,
 });
+
+/// Single-slot external source latched right before Nami activates itself while an unpolled
+/// pasteboard change is already pending (e.g., Cmd+C in Chrome then immediately summoning Nami).
+static PENDING_EXTERNAL_SOURCE: Mutex<Option<(i64, AppSnapshot)>> = Mutex::new(None);
 
 fn last_foreign_frontmost() -> Option<Target> {
     (*LAST_FOREIGN_FRONTMOST
@@ -271,15 +173,10 @@ pub fn install_frontmost_tracker() {
             }
             ACTIVATION_EPOCH.fetch_add(1, Ordering::SeqCst);
             let self_pid = std::process::id() as i32;
-            let snapshot = app_snapshot(&*app);
-            let target = snapshot.target;
+            let focus_bundles = snapshot_focus_bundles(&app_snapshot(&*app));
+            let target = identity(&*app);
             let version = clipboard_version();
-            nami::lock_or_recover(&CLIPBOARD_FOCUS).observe_snapshot(
-                Some(snapshot),
-                version,
-                self_pid,
-                true,
-            );
+            nami::lock_or_recover(&CLIPBOARD_FOCUS).observe_bundles(focus_bundles, version);
             if let Some(target) = target {
                 if target.pid != self_pid {
                     remember_foreign_frontmost(target);
@@ -291,6 +188,13 @@ pub fn install_frontmost_tracker() {
             }
         });
         let main_queue: *mut AnyObject = msg_send![class!(NSOperationQueue), mainQueue];
+        {
+            let initial = frontmost()
+                .as_deref()
+                .map(|app| snapshot_focus_bundles(&app_snapshot(app)))
+                .unwrap_or_default();
+            nami::lock_or_recover(&CLIPBOARD_FOCUS).active = initial;
+        }
         let token: *mut AnyObject = msg_send![
             center,
             addObserverForName: ns_string!("NSWorkspaceDidActivateApplicationNotification"),
@@ -302,20 +206,6 @@ pub fn install_frontmost_tracker() {
             // The tracker lives for the whole process; keeping the token
             // retained avoids relying on autorelease lifetime.
             std::mem::forget(Retained::retain(token));
-        }
-        {
-            let initial = frontmost()
-                .or_else(|| menu_bar_owner())
-                .as_deref()
-                .map(|app| app_snapshot(app));
-            let self_pid = std::process::id() as i32;
-            let mut focus = nami::lock_or_recover(&CLIPBOARD_FOCUS);
-            if let Some(app) = &initial {
-                if app.pid != self_pid && app.is_regular {
-                    focus.last_regular = Some(app.clone());
-                }
-            }
-            focus.active = initial;
         }
         // Seed the previous owner in case an external application was already
         // frontmost when the tracker was installed.
@@ -730,11 +620,6 @@ unsafe fn frontmost() -> Option<Retained<AnyObject>> {
     msg_send![workspace, frontmostApplication]
 }
 
-unsafe fn menu_bar_owner() -> Option<Retained<AnyObject>> {
-    let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-    msg_send![workspace, menuBarOwningApplication]
-}
-
 pub(crate) fn frontmost_is_self() -> bool {
     unsafe {
         let Some(application) = frontmost() else {
@@ -768,44 +653,42 @@ pub(crate) fn defer_on_main(work: impl FnOnce() + Send + 'static) {
     }
 }
 
-unsafe fn target_from_metadata(
-    application: &AnyObject,
-    pid: i32,
-    bundle_id: Option<&str>,
-    bundle_path: Option<&str>,
-    executable_path: Option<&str>,
-) -> Option<Target> {
-    if pid <= 0 {
-        return None;
+pub(crate) fn is_self_source_bundle_id(bundle_id: &str) -> bool {
+    if bundle_id == NAMI_BUNDLE_ID {
+        return true;
     }
-    // launchDate is unavailable for some system-managed applications on
-    // current macOS versions; a missing value must not discard the target.
-    let date: Option<Retained<AnyObject>> = msg_send![application, launchDate];
-    let started = date
-        .as_ref()
-        .map_or(0.0, |date| msg_send![date, timeIntervalSince1970]);
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    if let Some(bundle) = bundle_id {
-        bundle.hash(&mut hasher);
+    static MAIN_BUNDLE_ID: OnceLock<Option<String>> = OnceLock::new();
+    MAIN_BUNDLE_ID
+        .get_or_init(|| unsafe {
+            let bundle: Option<Retained<AnyObject>> = msg_send![class!(NSBundle), mainBundle];
+            let id: Option<Retained<NSString>> =
+                bundle.and_then(|b| msg_send![&*b, bundleIdentifier]);
+            id.map(|s| s.to_string()).filter(|s| !s.trim().is_empty())
+        })
+        .as_deref()
+        == Some(bundle_id)
+}
+
+/// Latches the current external frontmost app right before Nami activates itself when an
+/// unpolled pasteboard change is already pending, so summoning Nami immediately after
+/// Cmd+C in an external app still attributes that external app instead of Nami.
+pub(crate) fn latch_external_clipboard_source_before_activate(last_known_version: i64) {
+    let current_version = clipboard_version();
+    if current_version == last_known_version {
+        return;
     }
-    if let Some(path) = bundle_path {
-        path.hash(&mut hasher);
+    let Some(application) = (unsafe { frontmost() }) else {
+        return;
+    };
+    let pid: i32 = unsafe { msg_send![&*application, processIdentifier] };
+    if pid == std::process::id() as i32 {
+        return;
     }
-    if let Some(path) = executable_path {
-        path.hash(&mut hasher);
-    }
-    Some(Target {
-        pid,
-        started,
-        bundle: hasher.finish(),
-    })
+    let snapshot = unsafe { app_snapshot(&application) };
+    *nami::lock_or_recover(&PENDING_EXTERNAL_SOURCE) = Some((current_version, snapshot));
 }
 
 unsafe fn app_snapshot(application: &AnyObject) -> AppSnapshot {
-    let pid: i32 = msg_send![application, processIdentifier];
-    // NSApplicationActivationPolicyRegular = 0
-    let activation_policy: isize = msg_send![application, activationPolicy];
-    let is_regular = activation_policy == 0;
     let bundle_id = bundle_identifier(application);
     let name: Option<Retained<NSString>> = msg_send![application, localizedName];
     let name = name
@@ -819,17 +702,7 @@ unsafe fn app_snapshot(application: &AnyObject) -> AppSnapshot {
     let executable_path = executable_url
         .and_then(|url| url.path())
         .map(|path| path.to_string());
-    let target = target_from_metadata(
-        application,
-        pid,
-        bundle_id.as_deref(),
-        bundle_path.as_deref(),
-        executable_path.as_deref(),
-    );
     AppSnapshot {
-        pid,
-        is_regular,
-        target,
         bundle_id,
         name,
         bundle_path,
@@ -837,89 +710,32 @@ unsafe fn app_snapshot(application: &AnyObject) -> AppSnapshot {
     }
 }
 
-unsafe fn info_dict_bool(bundle: &AnyObject, key: &NSString) -> bool {
-    let value: Option<Retained<AnyObject>> = msg_send![bundle, objectForInfoDictionaryKey: key];
-    let Some(value) = value else {
-        return false;
-    };
-    if let Ok(text) = value.clone().downcast::<NSString>() {
-        let raw = text.to_string();
-        return matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes"
-        );
-    }
-    let responds: bool = msg_send![&*value, respondsToSelector: objc2::sel!(boolValue)];
-    if responds {
-        msg_send![&*value, boolValue]
-    } else {
-        false
-    }
-}
-
-fn bundle_is_accessory(bundle_id: &str) -> bool {
-    objc2::rc::autoreleasepool(|_| unsafe {
-        if let Some(app) = running_app_for_bundle_id(bundle_id) {
-            let policy: isize = msg_send![&*app, activationPolicy];
-            return policy != 0;
-        }
-        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
-        let Some(path) = workspace_bundle_path_for_id(workspace, bundle_id) else {
-            return false;
-        };
-        let canonical = canonical_app_bundle_path(&path).unwrap_or(path);
-        let Some(path_str) = canonical.to_str() else {
-            return false;
-        };
-        let url = NSURL::fileURLWithPath(&NSString::from_str(path_str));
-        let bundle: Option<Retained<AnyObject>> = msg_send![class!(NSBundle), bundleWithURL: &*url];
-        let Some(bundle) = bundle else {
-            return false;
-        };
-        info_dict_bool(&bundle, ns_string!("LSUIElement"))
-            || info_dict_bool(&bundle, ns_string!("LSBackgroundOnly"))
-    })
-}
-
-#[derive(Clone, Debug)]
-enum RegularForeground {
-    Allowed(AppSnapshot),
-    Excluded,
-    Unavailable,
-}
-
-fn resolve_regular_foreground(
-    self_pid: i32,
-    menu_bar: Option<AppSnapshot>,
-    last_regular: Option<AppSnapshot>,
-    excluded: &impl Fn(&str) -> bool,
-) -> RegularForeground {
-    if let Some(snap) = menu_bar {
-        if snap.pid != self_pid && snap.is_regular {
-            if snap.bundle_id.as_deref().is_some_and(excluded) {
-                return RegularForeground::Excluded;
-            }
-            return RegularForeground::Allowed(snap);
+fn snapshot_focus_bundles(snapshot: &AppSnapshot) -> Vec<String> {
+    let mut bundles = Vec::with_capacity(2);
+    let canonical_path = snapshot
+        .bundle_path
+        .as_deref()
+        .map(std::path::Path::new)
+        .and_then(canonical_app_bundle_path)
+        .or_else(|| {
+            snapshot
+                .executable_path
+                .as_deref()
+                .map(std::path::Path::new)
+                .and_then(canonical_app_bundle_path)
+        });
+    if let Some(path) = canonical_path {
+        let (outer_id, _) = unsafe { bundle_metadata_at_path(&path) };
+        if let Some(id) = outer_id {
+            bundles.push(id);
         }
     }
-    if let Some(snap) = last_regular {
-        if snap.pid != self_pid && snap.is_regular {
-            if snap.bundle_id.as_deref().is_some_and(excluded) {
-                return RegularForeground::Excluded;
-            }
-            return RegularForeground::Allowed(snap);
+    if let Some(raw_id) = snapshot.bundle_id.as_ref() {
+        if !bundles.contains(raw_id) {
+            bundles.push(raw_id.clone());
         }
     }
-    RegularForeground::Unavailable
-}
-
-fn regular_foreground_snapshot(
-    self_pid: i32,
-    last_regular: Option<AppSnapshot>,
-    excluded: &impl Fn(&str) -> bool,
-) -> RegularForeground {
-    let menu_bar = unsafe { menu_bar_owner().map(|owner| app_snapshot(&owner)) };
-    resolve_regular_foreground(self_pid, menu_bar, last_regular, excluded)
+    bundles
 }
 
 unsafe fn identity(application: &AnyObject) -> Option<Target> {
@@ -936,13 +752,27 @@ unsafe fn identity(application: &AnyObject) -> Option<Target> {
     let executable_path = executable_url
         .and_then(|url| url.path())
         .map(|path| path.to_string());
-    target_from_metadata(
-        application,
+    // launchDate is unavailable for some system-managed applications on
+    // current macOS versions; a missing value must not discard the target.
+    let date: Option<Retained<AnyObject>> = msg_send![application, launchDate];
+    let started = date
+        .as_ref()
+        .map_or(0.0, |date| msg_send![date, timeIntervalSince1970]);
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(bundle) = bundle_id.as_deref() {
+        bundle.hash(&mut hasher);
+    }
+    if let Some(path) = bundle_path.as_deref() {
+        path.hash(&mut hasher);
+    }
+    if let Some(path) = executable_path.as_deref() {
+        path.hash(&mut hasher);
+    }
+    Some(Target {
         pid,
-        bundle_id.as_deref(),
-        bundle_path.as_deref(),
-        executable_path.as_deref(),
-    )
+        started,
+        bundle: hasher.finish(),
+    })
 }
 
 fn choose_clipboard_target(current: Option<Target>) -> Option<Target> {
@@ -967,9 +797,64 @@ pub fn capture_target() -> Option<Target> {
     target
 }
 
+/// Pure source-app decision core shared by production capture and deterministic tests.
+/// `None` means skip the capture (excluded). `Some(value)` records `value` as source_app.
+#[allow(clippy::too_many_arguments)]
+fn resolve_clipboard_source_with(
+    focus: &mut ClipboardFocus,
+    version: i64,
+    current_bundles: Vec<String>,
+    current_is_self: bool,
+    current_snapshot: Option<&AppSnapshot>,
+    latched_external: Option<&AppSnapshot>,
+    pasteboard_source_bundle: Option<&str>,
+    is_remote_clipboard: bool,
+    excluded: &impl Fn(&str) -> bool,
+    resolve_bundle: impl FnOnce(&str) -> Option<(Option<String>, serde_json::Value)>,
+    resolve_remote: impl FnOnce() -> serde_json::Value,
+    resolve_snapshot: impl FnOnce(&AppSnapshot, bool) -> (Option<String>, Option<serde_json::Value>),
+) -> Option<Option<serde_json::Value>> {
+    focus.observe_bundles(current_bundles, version);
+    if focus.blocks(version, excluded) {
+        return None;
+    }
+
+    if let Some(bundle_id) = pasteboard_source_bundle {
+        if excluded(bundle_id) {
+            return None;
+        }
+        if let Some((canonical_bundle, info)) = resolve_bundle(bundle_id) {
+            if canonical_bundle
+                .as_deref()
+                .is_some_and(|id| id != bundle_id && excluded(id))
+            {
+                return None;
+            }
+            return Some(Some(info));
+        }
+    }
+
+    if is_remote_clipboard {
+        return Some(Some(resolve_remote()));
+    }
+
+    let (snapshot, use_live_frontmost) = match (current_is_self, latched_external, current_snapshot)
+    {
+        (true, Some(external), _) => (external, false),
+        (_, _, Some(current)) => (current, true),
+        _ => return Some(None),
+    };
+
+    let (canonical_bundle, info) = resolve_snapshot(snapshot, use_live_frontmost);
+    if canonical_bundle.as_deref().is_some_and(excluded) {
+        return None;
+    }
+    Some(info)
+}
+
 /// None means skip the capture. Resolves explicit `org.nspasteboard.source`,
-/// Universal Clipboard, and frontmost/transition app metadata while enforcing
-/// exclusion rules across both departing and active applications.
+/// Universal Clipboard, or the current `NSWorkspace.frontmostApplication` while
+/// keeping excluded-app blocking active across same-version app switches.
 pub(super) fn clipboard_source_app(
     version: i64,
     pasteboard_source_bundle: Option<&str>,
@@ -979,107 +864,51 @@ pub(super) fn clipboard_source_app(
     install_frontmost_tracker();
     let self_pid = std::process::id() as i32;
     let application = unsafe { frontmost() };
+    let current_is_self = application.as_deref().is_some_and(|app| {
+        let pid: i32 = unsafe { msg_send![app, processIdentifier] };
+        pid == self_pid
+    });
     let current_snapshot = application
         .as_deref()
         .map(|app| unsafe { app_snapshot(app) });
-
-    let (blocked, focus_resolved, last_regular) = {
-        let mut focus = nami::lock_or_recover(&CLIPBOARD_FOCUS);
-        // AppKit's frontmost value can change before its activation notification arrives.
-        focus.observe_snapshot(current_snapshot.clone(), version, self_pid, false);
-        let blocked = focus.blocks(version, &excluded);
-        let resolved = (!blocked)
-            .then(|| focus.resolve(version, self_pid))
-            .flatten();
-        (blocked, resolved, focus.last_regular.clone())
-    };
-
-    let mut accessory_pasteboard_fallback: Option<serde_json::Value> = None;
-    if let Some(bundle_id) = pasteboard_source_bundle {
-        if excluded(bundle_id) {
-            return None;
-        }
-        if let Some((canonical_bundle, info)) = app_info_for_bundle_id_with_id(bundle_id) {
-            if canonical_bundle
-                .as_deref()
-                .is_some_and(|id| id != bundle_id && excluded(id))
-            {
-                return None;
-            }
-            let check_id = canonical_bundle.as_deref().unwrap_or(bundle_id);
-            if !bundle_is_accessory(check_id) {
-                return Some(Some(info));
-            }
-            accessory_pasteboard_fallback = Some(info);
-        }
-    }
-
-    if blocked {
-        return None;
-    }
-
-    if is_remote_clipboard {
-        return Some(Some(universal_clipboard_app_info()));
-    }
-
-    let resolved = match focus_resolved {
-        Some(snap) if snap.is_regular => Some(snap),
-        Some(accessory_snap) => {
-            // Prefer the Regular foreground app (e.g. browser/editor owning the menu bar)
-            // over transient Accessory/LSUIElement screenshot or overlay utilities like PixPin.
-            // If that Regular foreground app is excluded, skip the capture rather than
-            // falling back to an older Regular app or the screenshot utility itself.
-            match regular_foreground_snapshot(self_pid, last_regular, &excluded) {
-                RegularForeground::Allowed(snap) => Some(snap),
-                RegularForeground::Excluded => return None,
-                RegularForeground::Unavailable => Some(accessory_snap),
-            }
-        }
-        None => {
-            // Only fall back to menuBarOwningApplication when frontmostApplication itself is nil
-            // or an external accessory app explicitly declared org.nspasteboard.source
-            // (never when Nami itself is frontmost and initiated a local copy).
-            let self_frontmost = current_snapshot
-                .as_ref()
-                .is_some_and(|current| current.pid == self_pid);
-            if application.is_some() && (self_frontmost || accessory_pasteboard_fallback.is_none())
-            {
-                None
-            } else {
-                match regular_foreground_snapshot(self_pid, last_regular, &excluded) {
-                    RegularForeground::Allowed(snap) => Some(snap),
-                    RegularForeground::Excluded => return None,
-                    RegularForeground::Unavailable => None,
-                }
-            }
-        }
-    };
-
-    let Some(snapshot) = resolved else {
-        return Some(accessory_pasteboard_fallback);
-    };
-
-    let live_app = if current_snapshot
+    let current_bundles = current_snapshot
         .as_ref()
-        .is_some_and(|current| current.same_identity(&snapshot))
-    {
-        application
-    } else if snapshot.pid > 0 {
-        unsafe {
-            msg_send![
-                class!(NSRunningApplication),
-                runningApplicationWithProcessIdentifier: snapshot.pid
-            ]
+        .map(snapshot_focus_bundles)
+        .unwrap_or_default();
+    // Retain a matching latched source across repeated probes on the same version
+    // (e.g., rich-text settle probe followed by final read); discard once version advances.
+    let latched_external = {
+        let mut pending = nami::lock_or_recover(&PENDING_EXTERNAL_SOURCE);
+        match pending.as_ref() {
+            Some((latched_version, snap)) if *latched_version == version => Some(snap.clone()),
+            Some(_) => {
+                *pending = None;
+                None
+            }
+            None => None,
         }
-    } else {
-        None
     };
 
-    let (canonical_bundle, info) = resolve_snapshot_app_info(&snapshot, live_app.as_deref());
-    if canonical_bundle.as_deref().is_some_and(&excluded) {
-        return None;
-    }
-    Some(info)
+    let mut focus = nami::lock_or_recover(&CLIPBOARD_FOCUS);
+    resolve_clipboard_source_with(
+        &mut focus,
+        version,
+        current_bundles,
+        current_is_self,
+        current_snapshot.as_ref(),
+        latched_external.as_ref(),
+        pasteboard_source_bundle,
+        is_remote_clipboard,
+        &excluded,
+        app_info_for_bundle_id_with_id,
+        universal_clipboard_app_info,
+        |snapshot, use_live_frontmost| {
+            let live = use_live_frontmost
+                .then_some(application.as_deref())
+                .flatten();
+            resolve_snapshot_app_info(snapshot, live)
+        },
+    )
 }
 
 /// Resolves the application that owned the selection when the selection

@@ -356,7 +356,7 @@ pub(crate) fn application_presentation(
 }
 
 pub(crate) fn application_icon_png(bundle_id: &str) -> Option<Vec<u8>> {
-    if bundle_id.trim().is_empty() || bundle_id == NAMI_BUNDLE_ID {
+    if bundle_id.trim().is_empty() {
         return None;
     }
     lookup_bundle_presentation(bundle_id)
@@ -365,7 +365,7 @@ pub(crate) fn application_icon_png(bundle_id: &str) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn application_icon_data_url(bundle_id: &str) -> Option<String> {
-    if bundle_id.trim().is_empty() || bundle_id == NAMI_BUNDLE_ID {
+    if bundle_id.trim().is_empty() {
         return None;
     }
     lookup_bundle_presentation(bundle_id)

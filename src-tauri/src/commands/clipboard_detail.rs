@@ -235,7 +235,7 @@ pub async fn clipboard_record_detail(
                         .get("bundleId")
                         .and_then(|v| v.as_str())
                         .map(str::trim)
-                        .filter(|id| !id.is_empty() && *id != nami::APP_BUNDLE_ID)
+                        .filter(|id| !id.is_empty())
                         .map(str::to_owned)
                     {
                         if let Some(icon) = platform::application_icon_data_url(&bundle_id) {

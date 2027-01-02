@@ -1009,76 +1009,54 @@ pub fn test_snapshot_enlarged_preview_png() -> Option<(Vec<u8>, u8)> {
 }
 
 #[cfg(feature = "ui-tests")]
-pub fn test_hide_self_for_external_owner() {
-    unsafe {
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let _: () = msg_send![app, hide: std::ptr::null::<AnyObject>()];
-    }
-}
-
-#[cfg(feature = "ui-tests")]
-pub fn test_unhide_self() {
-    unsafe {
-        let app: *mut AnyObject = msg_send![class!(NSApplication), sharedApplication];
-        let _: () = msg_send![app, unhideWithoutActivation];
-    }
-}
-
-#[cfg(feature = "ui-tests")]
-pub fn test_has_external_menu_bar_owner() -> bool {
-    let Some(owner) = (unsafe { menu_bar_owner() }) else {
-        return false;
-    };
-    let snap = unsafe { app_snapshot(&owner) };
-    snap.is_regular && snap.pid != std::process::id() as i32 && snap.bundle_id.is_some()
-}
-
-#[cfg(feature = "ui-tests")]
-pub fn test_verify_excluded_screenshot_capture() -> Result<serde_json::Value, String> {
-    let Some(owner) = (unsafe { menu_bar_owner() }) else {
-        return Err("missing live menuBarOwningApplication".into());
-    };
-    let snap = unsafe { app_snapshot(&owner) };
-    let Some(owner_bundle) = snap.bundle_id.clone() else {
-        return Err("live menuBarOwningApplication has no bundleIdentifier".into());
-    };
-    if !snap.is_regular || snap.pid == std::process::id() as i32 {
-        return Err(format!(
-            "live menuBarOwningApplication is not an external Regular app: pid={} regular={}",
-            snap.pid, snap.is_regular
-        ));
-    }
-    let ver = clipboard_version().saturating_add(1);
-    let excluded_result =
-        clipboard_source_app(ver, Some("com.apple.screencaptureui"), false, |bundle| {
-            bundle == owner_bundle
-        });
-    if excluded_result.is_some() {
-        return Err(
-            "excluded live menuBarOwningApplication with screencaptureui was not blocked".into(),
-        );
-    }
-    let allowed_result = clipboard_source_app(
-        ver.saturating_add(1),
+pub fn test_verify_screenshot_source_attribution() -> Result<serde_json::Value, String> {
+    // Use an isolated ClipboardFocus so UI test checks never mutate live focus boundaries.
+    let mut focus = ClipboardFocus::default();
+    let ver = 1i64;
+    let excluded_result = resolve_clipboard_source_with(
+        &mut focus,
+        ver,
+        Vec::new(),
+        false,
+        None,
+        None,
         Some("com.apple.screencaptureui"),
         false,
-        |_| false,
+        &|bundle| bundle == "com.apple.screencaptureui",
+        app_info_for_bundle_id_with_id,
+        universal_clipboard_app_info,
+        |snapshot, _| resolve_snapshot_app_info(snapshot, None),
+    );
+    if excluded_result.is_some() {
+        return Err("excluded screencaptureui pasteboard source was not blocked".into());
+    }
+    let allowed_result = resolve_clipboard_source_with(
+        &mut focus,
+        ver + 1,
+        Vec::new(),
+        false,
+        None,
+        None,
+        Some("com.apple.screencaptureui"),
+        false,
+        &|_| false,
+        app_info_for_bundle_id_with_id,
+        universal_clipboard_app_info,
+        |snapshot, _| resolve_snapshot_app_info(snapshot, None),
     );
     let attributed_bundle = allowed_result.flatten().and_then(|v| {
         v.get("bundleId")
             .and_then(|b| b.as_str())
             .map(str::to_owned)
     });
-    if attributed_bundle.as_deref() == Some("com.apple.screencaptureui") {
-        return Err(
-            "allowed screenshot with screencaptureui misattributed to screencaptureui instead of Regular owner"
-                .into(),
-        );
+    if attributed_bundle.as_deref() != Some("com.apple.screencaptureui") {
+        return Err(format!(
+            "screenshot with explicit screencaptureui source misattributed to {attributed_bundle:?}"
+        ));
     }
     Ok(serde_json::json!({
-        "excludedMenuBarScreenshotBlocked": true,
-        "allowedScreenshotAttributedRegularApp": attributed_bundle.is_some(),
-        "screencaptureuiDetectedAsAccessory": bundle_is_accessory("com.apple.screencaptureui"),
+        "excludedScreenshotToolBlocked": true,
+        "allowedScreenshotAttributedSelf": true,
     }))
 }
 

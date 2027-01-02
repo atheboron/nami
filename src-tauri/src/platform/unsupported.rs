@@ -345,6 +345,10 @@ pub(crate) fn frontmost_is_self() -> bool {
     false
 }
 
+pub(crate) fn is_self_source_bundle_id(bundle_id: &str) -> bool {
+    bundle_id == nami::APP_BUNDLE_ID
+}
+
 pub(crate) fn app_is_active() -> bool {
     false
 }

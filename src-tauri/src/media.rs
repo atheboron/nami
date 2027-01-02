@@ -335,7 +335,7 @@ pub(crate) fn rewrite_source_app_icon(id: i64, value: &mut serde_json::Value) {
         && object
             .get("bundleId")
             .and_then(|value| value.as_str())
-            .is_some_and(|bundle| !bundle.trim().is_empty() && bundle != nami::APP_BUNDLE_ID);
+            .is_some_and(|bundle| !bundle.trim().is_empty());
     if has_inline_png || has_bundle_id {
         object.insert(
             "iconDataUrl".into(),
@@ -1859,7 +1859,7 @@ pub(crate) async fn load_source_icon(
         .get("bundleId")
         .and_then(|value| value.as_str())
         .map(str::trim)
-        .filter(|id| !id.is_empty() && *id != nami::APP_BUNDLE_ID)
+        .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .ok_or("not_found")?;
     let _permit = non_image_media_semaphore()
@@ -2676,6 +2676,10 @@ mod tests {
             9,
             serde_json::json!({ "bundleId": "com.apple.Safari", "name": "Safari", "iconDataUrl": null }),
         );
+        sources.insert(
+            10,
+            serde_json::json!({ "bundleId": nami::APP_BUNDLE_ID, "name": "Nami", "iconDataUrl": null }),
+        );
         let mut page = ClipboardPage {
             records: Vec::new(),
             sources,
@@ -2695,8 +2699,13 @@ mod tests {
                 page.sources[&9]["iconDataUrl"].as_str(),
                 Some(media_url("/icon/9").as_str())
             );
+            assert_eq!(
+                page.sources[&10]["iconDataUrl"].as_str(),
+                Some(media_url("/icon/10").as_str())
+            );
         } else {
             assert!(page.sources[&9]["iconDataUrl"].is_null());
+            assert!(page.sources[&10]["iconDataUrl"].is_null());
         }
     }
 

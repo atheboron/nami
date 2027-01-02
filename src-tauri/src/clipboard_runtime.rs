@@ -1021,12 +1021,35 @@ fn text_matches_ocr_excerpt(copied: &str, ocr_text: &str) -> bool {
     normalize(ocr_text).contains(excerpt)
 }
 
+// Cross-platform: macOS attributes in-app copies/screenshots to Nami itself while
+// Windows skips self-owned writes; match both platform self bundle IDs and unpackaged
+// dev binaries (where bundleId is absent and name is "nami").
+fn is_self_source_app(source_app: &serde_json::Value) -> bool {
+    match source_app
+        .get("bundleId")
+        .and_then(|value| value.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        Some(bundle_id) => platform::is_self_source_bundle_id(bundle_id),
+        None => source_app
+            .get("name")
+            .and_then(|value| value.as_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("nami")),
+    }
+}
+
 fn resolve_ocr_source_override(
     db: &HistoryDatabase,
     record: &ClipboardRecord,
     ocr_id: Option<&str>,
 ) -> Option<ClipboardRecord> {
-    if record.kind != "text" || record.source_app.is_some() {
+    if record.kind != "text"
+        || record
+            .source_app
+            .as_ref()
+            .is_some_and(|source| !is_self_source_app(source))
+    {
         return None;
     }
     let ocr_id = ocr_id?;
@@ -1426,13 +1449,20 @@ pub(crate) fn start_with_poll_interval(app: &AppHandle, interval: std::time::Dur
                                 let effective = record_override.as_ref().unwrap_or(record);
                                 let usable_blobs =
                                     db.blob_root().is_some().then_some(prepared_blobs).flatten();
-                                let persisted = db.clipboard_insert_capture_meta_prepared(
-                                    effective,
-                                    representation,
-                                    formatting,
-                                    directory_paths,
-                                    usable_blobs,
-                                )?;
+                                let preserve_duplicate_source = record_override.is_none()
+                                    && effective
+                                        .source_app
+                                        .as_ref()
+                                        .is_some_and(is_self_source_app);
+                                let persisted = db
+                                    .clipboard_insert_capture_meta_prepared_with_source_policy(
+                                        effective,
+                                        representation,
+                                        formatting,
+                                        directory_paths,
+                                        usable_blobs,
+                                        preserve_duplicate_source,
+                                    )?;
                                 if let Some((width, height, bytes)) = image_meta {
                                     let _ = db.clipboard_set_image_dimensions(
                                         &persisted.id,
@@ -3576,6 +3606,139 @@ mod tests {
             "Translated summary from right pane",
             ocr
         ));
+        assert!(is_self_source_app(
+            &serde_json::json!({ "bundleId": nami::APP_BUNDLE_ID, "name": "Nami" })
+        ));
+        assert!(is_self_source_app(&serde_json::json!({ "name": "nami" })));
+        assert!(!is_self_source_app(
+            &serde_json::json!({ "bundleId": "com.google.Chrome", "name": "Google Chrome" })
+        ));
+    }
+
+    #[test]
+    fn resolve_ocr_source_override_and_duplicate_self_copy_preserve_original_source() {
+        let dir = std::env::temp_dir().join(format!(
+            "nami-ocr-source-override-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("nami.sqlite3");
+        let mut db = HistoryDatabase::open(&db_path).unwrap();
+
+        let chrome_source =
+            serde_json::json!({ "bundleId": "com.google.Chrome", "name": "Google Chrome" });
+        let safari_source = serde_json::json!({ "bundleId": "com.apple.Safari", "name": "Safari" });
+        let nami_source = serde_json::json!({ "bundleId": nami::APP_BUNDLE_ID, "name": "Nami" });
+
+        let image_record = ClipboardRecord {
+            id: "ocr-img-1".into(),
+            kind: "image".into(),
+            fingerprint: clipboard::fingerprint("image", b"img-bytes"),
+            text: String::new(),
+            date: "2026-01-01T00:00:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: Some(chrome_source.clone()),
+            image_path: Some("img.png".into()),
+        };
+        db.clipboard_insert(&image_record).unwrap();
+        assert!(db
+            .clipboard_index_image(
+                "ocr-img-1",
+                &image_record.fingerprint,
+                "Invoice #4092\nTotal: $128.00",
+            )
+            .unwrap());
+
+        let make_text =
+            |id: &str, text: &str, source_app: Option<serde_json::Value>| ClipboardRecord {
+                id: id.into(),
+                kind: "text".into(),
+                fingerprint: clipboard::fingerprint("text", text.as_bytes()),
+                text: text.into(),
+                date: "2026-01-01T00:01:00Z".into(),
+                is_favorite: false,
+                is_pinned: false,
+                source_app,
+                image_path: None,
+            };
+
+        // 1. Some(Nami) + matching OCR excerpt -> inherits Chrome from source image.
+        let self_matching = make_text("t1", "Invoice #4092", Some(nami_source.clone()));
+        assert_eq!(
+            resolve_ocr_source_override(&db, &self_matching, Some("ocr-img-1"))
+                .and_then(|rec| rec.source_app),
+            Some(chrome_source.clone())
+        );
+
+        // 2. None + matching OCR excerpt (Windows / no frontmost) -> inherits Chrome.
+        let none_matching = make_text("t2", "Total: $128.00", None);
+        assert_eq!(
+            resolve_ocr_source_override(&db, &none_matching, Some("ocr-img-1"))
+                .and_then(|rec| rec.source_app),
+            Some(chrome_source)
+        );
+
+        // 3. External source app is never overwritten.
+        let external_matching = make_text("t3", "Invoice #4092", Some(safari_source.clone()));
+        assert!(resolve_ocr_source_override(&db, &external_matching, Some("ocr-img-1")).is_none());
+
+        // 4. Non-matching excerpt (e.g., translated text copied inside Nami) stays Nami.
+        let self_non_matching = make_text("t4", "Unrelated translation", Some(nami_source.clone()));
+        assert!(resolve_ocr_source_override(&db, &self_non_matching, Some("ocr-img-1")).is_none());
+
+        // 5. Non-text records (e.g., PixPin screenshot of Nami) never inherit OCR source.
+        let self_image = ClipboardRecord {
+            id: "img-self".into(),
+            kind: "image".into(),
+            fingerprint: clipboard::fingerprint("image", b"self-screenshot"),
+            text: "Invoice #4092".into(),
+            date: "2026-01-01T00:02:00Z".into(),
+            is_favorite: false,
+            is_pinned: false,
+            source_app: Some(nami_source.clone()),
+            image_path: Some("self.png".into()),
+        };
+        assert!(resolve_ocr_source_override(&db, &self_image, Some("ocr-img-1")).is_none());
+
+        // 6. Re-copying an existing Safari text record inside Nami preserves Safari as source,
+        // while a brand-new Nami record keeps Nami as source.
+        let existing_safari =
+            make_text("orig-safari", "Shared snippet", Some(safari_source.clone()));
+        db.clipboard_insert(&existing_safari).unwrap();
+        let recopy_from_nami = make_text("dup-nami", "Shared snippet", Some(nami_source.clone()));
+        let persisted_dup = db
+            .clipboard_insert_capture_meta_prepared_with_source_policy(
+                &recopy_from_nami,
+                None,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            db.clipboard_record(&persisted_dup.id).unwrap().source_app,
+            Some(safari_source)
+        );
+        let brand_new_nami = make_text("new-nami", "Fresh note in Nami", Some(nami_source.clone()));
+        let persisted_new = db
+            .clipboard_insert_capture_meta_prepared_with_source_policy(
+                &brand_new_nami,
+                None,
+                None,
+                None,
+                None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(
+            db.clipboard_record(&persisted_new.id).unwrap().source_app,
+            Some(nami_source)
+        );
+
+        drop(db);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
